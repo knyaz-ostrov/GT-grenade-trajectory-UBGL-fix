@@ -39,49 +39,95 @@ end
 --   * for a standalone launcher - "launch_speed" from the weapon section.
 -- A value of 0 means "not configured" and must be ignored: multiplying the
 -- aim vector by 0 collapses the whole trajectory at the muzzle.
-function get_launch_speed_param(section,param)
-	local val = section and SYS_GetParam(2,section,param)
-	if (val and val > 0) then
+--
+-- A customized rifle may use a derived weapon section (for example
+-- wpn_hk416_acog instead of wpn_hk416), so every value is resolved through
+-- the full fallback chain and the result is never nil when the weapon has a
+-- grenade launcher installed.
+GT_UBGL_DEBUG = true
+GT_UBGL_LAST_KEY = ""
+
+function get_section_param(section,param)
+	if not (section and (section ~= "")) then
+		return nil
+	end
+	local val = SYS_GetParam(2,section,param,0)
+	if (val and (val > 0)) then
 		return val
 	end
 	return nil
 end
 
 function get_grenade_launcher_section(wpn)
+	local sec = wpn:section()
 	-- 1 = eAddonPermanent, 2 = eAddonAttachable
 	if (wpn:weapon_grenadelauncher_status() == 1) then
-		return wpn:section()
-	end
-	local sec = ini_sys:r_string_ex(wpn:section(),"grenade_launcher_name")
-	if (sec and sec ~= "") then
 		return sec
 	end
-	return wpn:section()
+	local gl_sec = ini_sys:r_string_ex(sec,"grenade_launcher_name")
+	if (gl_sec and (gl_sec ~= "") and (gl_sec ~= sec)) then
+		return gl_sec
+	end
+	return sec
 end
 
 function get_launch_speed(wpn)
-	local speed = get_launch_speed_param(get_ammo_name(wpn),"ammo_grenade_vel")
+	local sec = wpn:section()
+	local grenade_mode = wpn:weapon_in_grenade_mode()
+	local has_launcher = (wpn:weapon_grenadelauncher_status() ~= 0)
+
+	-- 1) the grenade ammo can override the launch speed (engine priority)
+	local speed = get_section_param(get_ammo_name(wpn),"ammo_grenade_vel")
 	if (speed) then
-		return speed
+		return speed,"ammo"
 	end
-	
-	if (wpn:weapon_in_grenade_mode()) then
-		speed = get_launch_speed_param(get_grenade_launcher_section(wpn),"grenade_vel")
+
+	-- 2) underbarrel or permanent grenade launcher
+	if (grenade_mode or has_launcher) then
+		speed = get_section_param(get_grenade_launcher_section(wpn),"grenade_vel")
 		if (speed) then
-			return speed
-		end
-	elseif (IsLauncher(wpn)) then
-		speed = get_launch_speed_param(wpn:section(),"launch_speed")
-		if (speed) then
-			return speed
+			return speed,"launcher"
 		end
 	end
-	
-	speed = get_launch_speed_param(wpn:section(),"grenade_vel")
+
+	-- 3) standalone launchers (RPG-7, RG-6)
+	speed = get_section_param(sec,"launch_speed")
 	if (speed) then
-		return speed
+		return speed,"launch_speed"
 	end
-	return get_launch_speed_param(wpn:section(),"launch_speed")
+
+	-- 4) any grenade_vel that is left in the weapon section
+	speed = get_section_param(sec,"grenade_vel")
+	if (speed) then
+		return speed,"weapon"
+	end
+
+	-- 5) last resort: never lose the whole line because of a missing value
+	if (grenade_mode or has_launcher) then
+		return 76,"fallback"
+	end
+	return nil,"none"
+end
+
+function gt_ubgl_debug(wpn,vel,src)
+	if not (GT_UBGL_DEBUG) then
+		return
+	end
+	if (printf == nil) then
+		return
+	end
+	local key = tostring(wpn:id()).."|"..tostring(wpn:section()).."|"..tostring(wpn:weapon_in_grenade_mode())
+	if (key == GT_UBGL_LAST_KEY) then
+		return
+	end
+	GT_UBGL_LAST_KEY = key
+	printf("[GT_UBGL_fix] sec=%s status=%s grenade_mode=%s launcher_sec=%s speed=%s src=%s",
+		tostring(wpn:section()),
+		tostring(wpn:weapon_grenadelauncher_status()),
+		tostring(wpn:weapon_in_grenade_mode()),
+		tostring(get_grenade_launcher_section(wpn)),
+		tostring(vel),
+		tostring(src))
 end
 
 function vector_valid(vec)
@@ -335,6 +381,7 @@ end
 
 function CGrenadeTrajectory:CalculateFireParameters(wpn)
 	local vel = nil
+	local speed_src = nil
 	if (self.var.is_grenade) then
 		if (self:GrenadeUseDynamicForce(wpn)) then
 			vel = wpn:cast_Missile():GetThrowForce()
@@ -342,7 +389,8 @@ function CGrenadeTrajectory:CalculateFireParameters(wpn)
 			vel = wpn:cast_Missile():GetConstForce()
 		end
 	else
-		vel = get_launch_speed(wpn)
+		vel,speed_src = get_launch_speed(wpn)
+		gt_ubgl_debug(wpn,vel,speed_src)
 	end
 	
 	local tmp = db.actor:g_fireParams()
@@ -393,6 +441,9 @@ end
 	Registers
 ------------------------------------------------------------------------------------------------------]]
 function on_game_start()
+	if (printf ~= nil) then
+		printf("[GT_UBGL_fix] script loaded")
+	end
 	RegisterScriptCallback("GUI_on_show",on_show_hide)
 	RegisterScriptCallback("GUI_on_hide",on_show_hide)
 	RegisterScriptCallback("actor_on_changed_slot",actor_on_changed_slot)

@@ -40,6 +40,23 @@ The fix works for all standard Anomaly underbarrel grenade launchers (GP-25/GP-3
 
 Download: see [Releases](https://github.com/knyaz-ostrov/GT-grenade-trajectory-UBGL-fix/releases/latest).
 
+### Troubleshooting
+
+On every weapon change the script writes one diagnostic line to `appdata\logs\xray_*.log`:
+
+```
+[GT_UBGL_fix] sec=... status=... grenade_mode=... launcher_sec=... speed=... src=...
+```
+
+- If you do not see this line at all, the patch is not loaded: move the fix **below** `GT_grenade_trajectory` in the MO2 left pane and restart the game completely.
+- If `src=fallback`, the launcher section was not found in the configs and the speed falls back to `76` m/s so the trajectory is still drawn.
+
+### Changelog
+
+- **v1.1.0** — the launch speed can no longer be empty: a missing value previously hid the whole trajectory. Added the diagnostic log line.
+- **v1.0.0** — first release.
+
+
 ### Compatibility
 
 - S.T.A.L.K.E.R. Anomaly 1.5.3 (xray-monolith engine).
@@ -80,6 +97,23 @@ Download: see [Releases](https://github.com/knyaz-ostrov/GT-grenade-trajectory-U
 4. Полностью перезапустите игру (скрипты загружаются только при старте).
 
 Скачать: см. [Releases](https://github.com/knyaz-ostrov/GT-grenade-trajectory-UBGL-fix/releases/latest).
+
+### Если траектория не появилась
+
+При каждой смене оружия скрипт пишет одну диагностическую строку в `appdata\logs\xray_*.log`:
+
+```
+[GT_UBGL_fix] sec=... status=... grenade_mode=... launcher_sec=... speed=... src=...
+```
+
+- Если такой строки нет вообще — патч не загружен: поставьте фикс **ниже** `GT_grenade_trajectory` в левой панели MO2 и полностью перезапустите игру.
+- Если `src=fallback` — секция гранатомёта не найдена в конфигах, и скорость берётся равной `76` м/с, чтобы линия всё равно рисовалась.
+
+### История версий
+
+- **v1.1.0** — скорость вылета больше не может быть пустой: из-за отсутствующего значения раньше пропадала вся траектория. Добавлена диагностическая строка в лог.
+- **v1.0.0** — первый выпуск.
+
 
 ### Совместимость
 
