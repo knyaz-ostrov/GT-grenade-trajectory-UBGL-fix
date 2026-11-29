@@ -1,0 +1,400 @@
+--[[
+	GhenTuong
+	Discord: GhenTuong#1278
+	Twitter: https://twitter.com/GhenTuong
+	Todo:
+--]]
+
+TRAJECTORY_OPT = 2
+TRAJECTORY_GRD = true
+TRAJECTORY_LCH = true
+
+function on_option_change()
+	if (ui_mcm) then
+		TRAJECTORY_OPT = ui_mcm.get("gt/grenade_trajectory/trajectory_opt")
+		TRAJECTORY_GRD = ui_mcm.get("gt/grenade_trajectory/trajectory_grd")
+		TRAJECTORY_LCH = ui_mcm.get("gt/grenade_trajectory/trajectory_lch")
+	end
+end
+
+--[[----------------------------------------------------------------------------------------------------
+	Utilities
+------------------------------------------------------------------------------------------------------]]
+function get_grenade_ammo(section)
+	local str = ini_sys:r_string_ex(section,"grenade_class")
+	return str and str_explode(str,",")
+end
+
+function get_ammo_name(wpn)
+	local sec = wpn:section()
+	local ammo_type = wpn:get_ammo_type()
+	local ammo_list = (IsLauncher(wpn) and utils_item.get_ammo(sec,wpn:id())) or get_grenade_ammo(sec)
+	return ammo_type and ammo_list and ammo_list[ammo_type + 1]
+end
+
+-- Engine (WeaponMagazinedWGrenade.cpp / WeaponRG6.cpp) uses:
+--   * "ammo_grenade_vel" from the grenade ammo section, if it exists;
+--   * for an underbarrel launcher - "grenade_vel" from the launcher addon
+--     section (or from the weapon section if the launcher is permanent);
+--   * for a standalone launcher - "launch_speed" from the weapon section.
+-- A value of 0 means "not configured" and must be ignored: multiplying the
+-- aim vector by 0 collapses the whole trajectory at the muzzle.
+function get_launch_speed_param(section,param)
+	local val = section and SYS_GetParam(2,section,param)
+	if (val and val > 0) then
+		return val
+	end
+	return nil
+end
+
+function get_grenade_launcher_section(wpn)
+	-- 1 = eAddonPermanent, 2 = eAddonAttachable
+	if (wpn:weapon_grenadelauncher_status() == 1) then
+		return wpn:section()
+	end
+	local sec = ini_sys:r_string_ex(wpn:section(),"grenade_launcher_name")
+	if (sec and sec ~= "") then
+		return sec
+	end
+	return wpn:section()
+end
+
+function get_launch_speed(wpn)
+	local speed = get_launch_speed_param(get_ammo_name(wpn),"ammo_grenade_vel")
+	if (speed) then
+		return speed
+	end
+	
+	if (wpn:weapon_in_grenade_mode()) then
+		speed = get_launch_speed_param(get_grenade_launcher_section(wpn),"grenade_vel")
+		if (speed) then
+			return speed
+		end
+	elseif (IsLauncher(wpn)) then
+		speed = get_launch_speed_param(wpn:section(),"launch_speed")
+		if (speed) then
+			return speed
+		end
+	end
+	
+	speed = get_launch_speed_param(wpn:section(),"grenade_vel")
+	if (speed) then
+		return speed
+	end
+	return get_launch_speed_param(wpn:section(),"launch_speed")
+end
+
+function vector_valid(vec)
+	if (vec and (vec.x == vec.x) and (vec.y == vec.y) and (vec.z == vec.z)) then
+		return true
+	end
+	return false
+end
+
+GRENADE_CLASSES = {
+	[clsid.wpn_grenade_f1]		= true,
+	[clsid.wpn_grenade_f1_s]	= true,
+	[clsid.wpn_grenade_rgd5]	= true,
+	[clsid.wpn_grenade_rgd5_s]	= true,
+}
+LAUNCHER_CLASSES = {
+	[clsid.wpn_rg6_s]			= true,
+	[clsid.wpn_rg6]				= true,
+}
+
+function WeaponGrenade(wpn)
+	return GRENADE_CLASSES[wpn:clsid()] or false
+end
+
+function WeaponLauncher(wpn)
+	return LAUNCHER_CLASSES[wpn:clsid()] or false
+end
+
+--[[----------------------------------------------------------------------------------------------------
+	Point
+------------------------------------------------------------------------------------------------------]]
+class "CParticle"
+function CParticle:__init(str)
+	self.particle = particles_object(str)
+	self.position = vector()
+end
+
+function CParticle:Update(pos)
+	self.position:set(pos)
+	self.particle:set_position(self.position)
+end
+
+function CParticle:Show(state)
+	if (state) then
+		if (self.particle:playing() ~= true) then
+			self.particle:play()
+		end
+	else
+		if (self.particle:playing() == true) then
+			self.particle:stop()
+		end
+	end
+end
+
+--[[----------------------------------------------------------------------------------------------------
+	HUD
+------------------------------------------------------------------------------------------------------]]
+HUD = nil
+
+function hud_active()
+	if (HUD == nil) then
+		HUD = CGrenadeTrajectory()
+		get_hud():AddDialogToRender(HUD)
+	end
+end
+
+function hud_remove()
+	if (HUD) then
+		get_hud():RemoveDialogToRender(HUD)
+		HUD = nil
+	end
+end
+
+function hud_update()
+	if (HUD) then
+		HUD:Update(true)
+	end
+end
+
+class "CGrenadeTrajectory" (CUIScriptWnd)
+
+function CGrenadeTrajectory:__init() super()
+	self.var = nil
+	
+	self.launcher_hide_states = {
+		[CWeapon.eReload]		= true,
+		[CWeapon.eMisfire]		= true,
+		[CWeapon.eSwitch]		= true,
+		[CWeapon.eSwitchMode]	= true,
+	}
+	
+	self.init_delay = 200
+	self.index_min = 2
+	self.index_max = 60
+	
+	self.particles_sec = [[grenade_trajectory\grenade_throw_trajectory]]
+	self.indicator_sec = [[grenade_trajectory\grenade_throw_indicator]]
+	
+	self.particles = {}
+	for idx=self.index_min,self.index_max do
+		self.particles[idx] = CParticle(self.particles_sec)
+	end
+	self.indicator = CParticle(self.indicator_sec)
+	
+	self.fire_pos = vector()
+	self.fire_vel = vector()
+end
+
+function CGrenadeTrajectory:__finalize()
+end
+
+function CGrenadeTrajectory:Update()
+	CUIScriptWnd.Update(self)
+	
+	local wpn = db.actor:active_item()
+	if not (self:WeaponValidate(wpn)) then
+		return self:Hide()
+	end
+	
+	if (level.get_active_cam() ~= 0) then
+		return self:Hide()
+	end
+	
+	if not (self.var and (self.var.oid == wpn:id()) and (self.var.sec == wpn:section())) then
+		self:WeaponLoadData(wpn)
+	end
+	
+	if not (self:IsOptionShow(wpn)) then
+		return self:Hide()
+	end
+	-- Skip a few ms to have g_fireParams() ready.
+	if (self.var.init_timer > time_global()) then
+		return self:Hide()
+	end
+	
+	if (self.var.is_grenade ~= true) then
+		if (axr_main.weapon_is_zoomed or self.launcher_hide_states[wpn:get_state()]) then
+			return self:Hide()
+		end
+	end
+	
+	if not (self:CalculateFireParameters(wpn)) then
+		return self:Hide()
+	end
+	
+	self.indicator_idx = nil
+	
+	-- Calculate.
+	local pre = 0
+	local ray = ray_pick()
+	ray:set_flags(rq_target.rqtStatic)
+	for idx=self.index_min,self.index_max do
+		self.particles[idx]:Update(self:TrajectoryPosition(self.fire_pos,self.fire_vel,idx * 0.05))
+		if (self.indicator_idx == nil) and (self.particles[pre]) then
+			local src = self.particles[pre].position
+			local dst = self.particles[idx].position
+			local dir = vector():sub(dst,src):normalize()
+			local rng = src:distance_to(dst)
+			ray:set_position(src)
+			ray:set_direction(dir)
+			ray:set_range(rng)
+			if (ray:query()) then
+				self.indicator:Update(vector():mad(src,dir,ray:get_distance() - 0.5))
+				self.indicator_idx = idx
+			end
+		end
+		
+		pre = idx
+	end
+	-- Update.
+	for idx=self.index_min,self.index_max do
+		if (self.indicator_idx == nil) or (idx < self.indicator_idx) then
+			self.particles[idx]:Show(true)
+		else
+			self.particles[idx]:Show(false)
+		end
+	end
+	self.indicator:Show(self.indicator_idx and true or false)
+end
+
+function CGrenadeTrajectory:IsOptionShow(wpn)
+	if (TRAJECTORY_OPT == 0) then
+		return false
+	end
+	if (TRAJECTORY_OPT == 1) then
+		return true
+	end
+	if (TRAJECTORY_OPT == 2) then
+		if (self.var.is_grenade ~= true) then
+			return true
+		end
+		if (self:GrenadeIsAiming(wpn)) then
+			return true
+		end
+	end
+	return false
+end
+
+function CGrenadeTrajectory:Hide()
+	for idx=self.index_min,self.index_max do
+		self.particles[idx]:Show(false)
+	end
+	self.indicator:Show(false)
+end
+
+function CGrenadeTrajectory:Close()
+	self:Hide()
+	hud_remove()
+end
+
+--[[----------------------------------------------------------------------------------------------------
+	Misc
+------------------------------------------------------------------------------------------------------]]
+function CGrenadeTrajectory:WeaponValidate(wpn)
+	if not (wpn) then
+		return false
+	end
+	if (TRAJECTORY_GRD and WeaponGrenade(wpn)) then
+		return true
+	end
+	if (TRAJECTORY_LCH and (WeaponLauncher(wpn) or (wpn:weapon_in_grenade_mode()))) then
+		return true
+	end
+	return false
+end
+
+function CGrenadeTrajectory:WeaponLoadData(wpn)
+	self.var = {}
+	self.var.oid = wpn:id()
+	self.var.sec = wpn:section()
+	self.var.is_grenade = WeaponGrenade(wpn)
+	self.var.init_timer = time_global() + self.init_delay
+end
+
+function CGrenadeTrajectory:GrenadeIsAiming(wpn)
+	if (wpn:get_state() == CMissile.eThrowStart or wpn:get_state() == CMissile.eReady) then
+		return true
+	end
+	return false
+end
+
+function CGrenadeTrajectory:GrenadeUseDynamicForce(wpn)
+	if (wpn:cast_Missile():IsConstPower()) then
+		return false
+	end
+	if not (self:GrenadeIsAiming(wpn)) then
+		return false
+	end
+	return true
+end
+
+function CGrenadeTrajectory:CalculateFireParameters(wpn)
+	local vel = nil
+	if (self.var.is_grenade) then
+		if (self:GrenadeUseDynamicForce(wpn)) then
+			vel = wpn:cast_Missile():GetThrowForce()
+		else
+			vel = wpn:cast_Missile():GetConstForce()
+		end
+	else
+		vel = get_launch_speed(wpn)
+	end
+	
+	local tmp = db.actor:g_fireParams()
+	if not (vel and vector_valid(tmp.pos) and vector_valid(tmp.dir)) then
+		return false
+	end
+	
+	if (wpn:weapon_in_grenade_mode()) then
+		self.fire_pos:set(wpn:cast_Weapon():get_CurrentFirePoint2())
+	else
+		self.fire_pos:set(tmp.pos)
+	end
+	self.fire_vel:set(tmp.dir):mul(vel)
+	return true
+end
+
+function CGrenadeTrajectory:TrajectoryPosition(pos,vel,duration)
+	--[[
+	x = (v.x * t)
+	y = (v.y * t) - (g * (t^2) / 2)
+	Assume:
+		- Stalker engine has no air resistance. (Confirmed)
+		- Object mass doesn't affect the equalization. (Not Confirmed)
+	--]]
+	local motion = vector():set(vel.x,0,vel.z):mul(duration)
+	motion.y = (vel.y * duration) - (level.physics_world():gravity() * math.pow(duration,2) / 2)
+	return vector():set(pos):add(motion)
+end
+
+--[[----------------------------------------------------------------------------------------------------
+	Callbacks
+------------------------------------------------------------------------------------------------------]]
+function actor_on_changed_slot(new_slot,new_obj,pre_slot,pre_obj)
+	if (new_obj) and (IsWeapon(new_obj) or IsGrenade(new_obj)) then
+		hud_active()
+	end
+end
+
+function on_show_hide()
+	hud_update()
+end
+
+function actor_on_net_destroy()
+	hud_remove()
+end
+
+--[[----------------------------------------------------------------------------------------------------
+	Registers
+------------------------------------------------------------------------------------------------------]]
+function on_game_start()
+	RegisterScriptCallback("GUI_on_show",on_show_hide)
+	RegisterScriptCallback("GUI_on_hide",on_show_hide)
+	RegisterScriptCallback("actor_on_changed_slot",actor_on_changed_slot)
+	RegisterScriptCallback("actor_on_net_destroy",actor_on_net_destroy)
+end
